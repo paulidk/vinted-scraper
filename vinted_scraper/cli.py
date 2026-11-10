@@ -4,11 +4,12 @@ import argparse
 import json
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlparse
 
 from . import ebay
-from .client import ClientSettings, VintedClient, params_from_url
+from .client import BlockedError, ClientSettings, VintedClient, params_from_url
 from .config import load_config
 from .kleinanzeigen import KleinanzeigenClient, is_kleinanzeigen
 from .models import Listing
@@ -17,6 +18,9 @@ from .ranking import ranked
 from .runner import Runner
 from .scoring import build_scorer
 from .storage import Store
+
+log = logging.getLogger(__name__)
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,33 +56,10 @@ def main(argv: list[str] | None = None) -> int:
     probe.add_argument("url")
 
     args = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO, format=LOG_FORMAT)
 
     if args.command == "probe":
-        if ebay.is_ebay(args.url):
-            # the API keys come from the config (or the environment)
-            settings = load_config(args.config).client if Path(args.config).exists() else ClientSettings()
-            client = ebay.EbayClient(ClientSettings(domain=urlparse(args.url).netloc or ebay.DOMAIN,
-                                               ebay_client_id=settings.ebay_client_id,
-                                               ebay_client_secret=settings.ebay_client_secret))
-            items = client.search(ebay.params_from_url(args.url), per_page=20)
-        elif is_kleinanzeigen(args.url):
-            client = KleinanzeigenClient(ClientSettings(domain=urlparse(args.url).netloc, min_delay=1, max_delay=2))
-            items = client.search({"path": urlparse(args.url).path})
-        else:
-            domain, params = params_from_url(args.url)
-            client = VintedClient(ClientSettings(domain=domain or "www.vinted.de", min_delay=1, max_delay=2))
-            items = client.search(params, per_page=20)
-        for item in items:
-            listing = Listing.from_api(item)
-            print(f"{listing.price:>8g} {listing.currency}  {listing.title}  {listing.url}")
-        print(f"{len(items)} items", file=sys.stderr)
-        if not items:
-            _diagnose(client)
-        return 0
+        return _probe(args.url, args.config)
 
     if args.command == "ui":
         from .webui import serve
@@ -116,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"         {row['summary']}\n         {row['url']}")
         return 0
 
+    _log_to_file(config.log_file)
     runner = Runner(config)
     if args.command == "once" and args.if_due:
         # The timer fires every 10 minutes: let a search run up to 5 minutes (or a quarter of its
@@ -130,7 +112,60 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     else:
         _start_ignore_buttons(config)
-        runner.run_forever()
+        log.info("started: %s", ", ".join(f"{s.name} every {config.interval(s):g} min" for s in runner.active))
+        for streak in runner.store.failing():
+            log.warning("%s failed its last %d runs: %s", streak["what"], streak["failures"], streak["error"])
+        try:
+            runner.run_forever()
+        except KeyboardInterrupt:
+            log.info("stopped (Ctrl+C)")
+        except BaseException:
+            # so the log file says why the process ended, not just that the lines stop
+            log.exception("stopped by an error")
+            raise
+    return 0
+
+
+def _log_to_file(path: str) -> None:
+    """`run` and `once` also write what they log to a file: the terminal's scrollback is gone after a
+    restart, which is exactly when one wants to know why nothing came in for hours."""
+    if not path:
+        return
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+    except OSError as exc:
+        log.warning("can't write the log file %s: %s", path, exc)
+        return
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    logging.getLogger().addHandler(handler)
+
+
+def _probe(url: str, config_path: str) -> int:
+    if ebay.is_ebay(url):
+        # the API keys come from the config (or the environment)
+        settings = load_config(config_path).client if Path(config_path).exists() else ClientSettings()
+        client = ebay.EbayClient(ClientSettings(domain=urlparse(url).netloc or ebay.DOMAIN,
+                                                ebay_client_id=settings.ebay_client_id,
+                                                ebay_client_secret=settings.ebay_client_secret))
+        params = ebay.params_from_url(url)
+    elif is_kleinanzeigen(url):
+        client = KleinanzeigenClient(ClientSettings(domain=urlparse(url).netloc, min_delay=1, max_delay=2))
+        params = {"path": urlparse(url).path}
+    else:
+        domain, params = params_from_url(url)
+        client = VintedClient(ClientSettings(domain=domain or "www.vinted.de", min_delay=1, max_delay=2))
+    try:
+        items = client.search(params, per_page=20)
+    except BlockedError as exc:
+        print(f"blocked: {exc}", file=sys.stderr)
+        items = []
+    for item in items:
+        listing = Listing.from_api(item)
+        print(f"{listing.price:>8g} {listing.currency}  {listing.title}  {listing.url}")
+    print(f"{len(items)} items", file=sys.stderr)
+    if not items:
+        _diagnose(client)
     return 0
 
 

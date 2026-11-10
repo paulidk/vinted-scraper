@@ -40,7 +40,9 @@ class Runner:
         self.notifiers = build_notifiers(config.notifiers)
         self._client_factory = client_factory
         self._clients: dict[str, VintedClient] = {}
-        self._blocked: set[str] = set()  # searches whose fetch was cut short this run
+        self._blocked: dict[str, set[str]] = {}  # search -> sites that failed in its current run
+        self._failed: dict[str, str] = {}  # site or "search <name>" -> error, since the last health report
+        self._answered: set[str] = set()  # the same, for what worked
         self._gap: dict[str, float] = {}  # seconds until a search is due again, jitter included
         # `once --full`: page every query to the end (or `sweep_pages` deep) instead of stopping
         # at listings seen before, e.g. to catch up after a break or after widening the filters
@@ -57,10 +59,13 @@ class Runner:
         """The client of the site a listing came from (one search can span several sites)."""
         return self.client(urlparse(url).netloc or search.domain)
 
+    def _down(self, search: SearchConfig, url: str) -> bool:
+        """The listing's site failed in this run: asking it for one more page only repeats that."""
+        return (urlparse(url).netloc or search.domain) in self._blocked.get(search.name, ())
+
     def fetch(self, search: SearchConfig) -> list[Listing]:
         seen: dict[int, Listing] = {}
-        blocked: set[str] = set()
-        self._blocked.discard(search.name)
+        blocked = self._blocked[search.name] = set()
 
         def mostly_known(batch: list[dict]) -> bool:
             # Results are newest first: once a page is mostly listings from earlier runs, the
@@ -82,18 +87,25 @@ class Runner:
             pages = max(search.pages, self.sweep_pages) if self.sweep else search.pages
             try:
                 raw_items = client.search(params, pages=pages, until=None if full else mostly_known)
-            except BlockedError as exc:
-                # Retries are exhausted: hammering on with the remaining queries only digs
-                # the hole deeper. Keep what we have and try again next run; other sites go on.
-                log.error("[%s] blocked on %s %s, skipping the rest of this site this run: %s",
-                          search.name, domain, params.get("search_text") or params, exc)
-                self._blocked.add(search.name)
+            except Exception as exc:
+                # BlockedError: retries are exhausted, and hammering on with the remaining queries only
+                # digs the hole deeper. Anything else is a bug or a changed site. Either way keep what
+                # we have and try again next run; the other sites go on.
+                if isinstance(exc, BlockedError):
+                    log.error("[%s] blocked on %s %s, skipping the rest of this site this run: %s",
+                              search.name, domain, params.get("search_text") or params, exc)
+                else:
+                    log.exception("[%s] %s %s failed, skipping the rest of this site this run",
+                                  search.name, domain, params.get("search_text") or params)
                 blocked.add(domain)
+                self._failed[domain] = f"{type(exc).__name__}: {exc}"[:300]
                 continue
             if full:
                 self.store.set_crawled_pages(search.name, key, pages)
             log.info("[%s] %s %s: %d items", search.name, domain.removeprefix("www."),
                      params.get("search_text") or "(no text)", len(raw_items))
+            if raw_items:
+                self._answered.add(domain)
             for raw in raw_items:
                 try:
                     listing = Listing.from_api(raw)
@@ -124,7 +136,8 @@ class Runner:
             try:
                 score = scorer.score(listing)
                 if (score.needs_details and detail_budget > 0 and (score.reject is None or score.reject.endswith(" unknown"))
-                        and (not listing.description or listing.partial_description)):
+                        and (not listing.description or listing.partial_description)
+                        and not self._down(search, listing.url)):
                     detail_budget -= 1
                     desc = self.client_for(search, listing.url).item_description(listing.id)
                     if desc:
@@ -180,10 +193,12 @@ class Runner:
     def update_podium(self, search: SearchConfig, seen: set[int], scorer=None) -> Podium | None:
         """Rank the best stored listings and return the podium if it differs from the last one sent."""
         rules = search.notify
-        if search.name in self._blocked:
-            # Can't check whether missing items were sold; keep the last podium until a clean run.
-            log.info("[%s] blocked this run, podium not updated", search.name)
-            return None
+        down = self._blocked.get(search.name)
+        if down:
+            # Whether their missing listings were sold can't be checked now, so those keep their places
+            # until a clean run. The other sites' listings are ranked as usual: one site being down
+            # used to freeze the whole podium, which meant no alerts at all for as long as it lasted.
+            log.info("[%s] %s failed this run: its listings stay ranked unchecked", search.name, ", ".join(sorted(down)))
         # Items not in this run's results may have been sold (search is newest first, so older
         # listings simply drop off the first page). Their item page tells us.
         checks, checked = rules.podium * 2, set()
@@ -192,7 +207,7 @@ class Runner:
             # Missing from this run's results (sold?) or known without its full description (Vinted results
             # have none, Kleinanzeigen only a snippet), which may say "nur PayPal F&F": look at the listing.
             unverified = [r["id"] for r in rows if (r["id"] not in seen or r["partial"] or not r["description"])
-                          and r["id"] not in checked]
+                          and r["id"] not in checked and not self._down(search, r["url"])]
             if not unverified or checks <= 0:
                 break
             urls = {r["id"]: r["url"] for r in rows}
@@ -282,17 +297,19 @@ class Runner:
     def run_searches(self, searches: list[SearchConfig]) -> list[Deal]:
         all_deals: list[Deal] = []
         for search in searches:
-            self.store.set_last_run(search.name, time.time())
-            self._schedule(search)
+            started = time.time()
             try:
+                self._schedule(search)
+                self.store.set_last_run(search.name, started)
                 result = self.run_search(search)
-            except Exception:
+            except Exception as exc:
                 log.exception("[%s] search crashed", search.name)
+                self._failed[f"search {search.name}"] = f"{type(exc).__name__}: {exc}"[:300]
                 continue
+            self._answered.add(f"search {search.name}")
             if isinstance(result, Podium):
                 all_deals += result.deals
-                delivered = [notifier.send_podium(result) for notifier in self.notifiers]
-                if False in delivered:
+                if False in [self._deliver(notifier.send_podium, result) for notifier in self.notifiers]:
                     # The next run compares against what was last delivered, so it sends this again.
                     log.warning("[%s] podium alert failed, sending it again next run", search.name)
                     self.store.save_podium(search.name, result.previous)
@@ -300,27 +317,86 @@ class Runner:
             elif result:
                 all_deals += result
                 for notifier in self.notifiers:
-                    notifier.send(result)
+                    self._deliver(notifier.send, result)
+            log.info("[%s] run took %.0f s", search.name, time.time() - started)
+        try:
+            self.report_health()
+        except Exception:
+            log.exception("could not report which sites are failing")
         return all_deals
+
+    @staticmethod
+    def _deliver(send, message) -> bool | None:
+        """A notifier that raises counts as not delivered instead of ending the run."""
+        try:
+            return send(message)
+        except Exception:
+            log.exception("notifier failed")
+            return False
+
+    def report_health(self) -> None:
+        """Tell the notifiers once when a site (or a whole search) failed several runs in a row, and
+        once when it works again. Without it an outage looks exactly like a quiet day."""
+        failed, answered = self._failed, self._answered - self._failed.keys()
+        self._failed, self._answered = {}, set()
+        after = self.config.alert_after_failures
+        for what, error in failed.items():
+            streak = self.store.failed(what, error)
+            if after > 0 and streak["failures"] >= after and not streak["alerted"]:
+                if self._tell(f"⚠️ {what} has failed {streak['failures']} runs in a row, since {_clock(streak['since'])}. "
+                              f"Its listings are missing until it works again.\nLast error: {error}"):
+                    self.store.set_alerted(what)
+        for what in answered:
+            streak = self.store.recovered(what)
+            if streak:
+                log.info("%s works again after %d failed runs", what, streak["failures"])
+                if streak["alerted"]:
+                    self._tell(f"✅ {what} works again (was failing since {_clock(streak['since'])}).")
+
+    def _tell(self, text: str) -> bool:
+        log.warning("%s", text.replace("\n", " "))
+        sent = [self._deliver(notifier.send_text, text) for notifier in self.notifiers]
+        return True in sent or False not in sent
 
     def run_forever(self) -> None:
         if not self.active:
             log.error("every search is disabled (enabled: false), nothing to run")
             return
         while True:
-            now = time.time()
-            if self.config.is_quiet(_minute_of_day(now)):
-                wait = _seconds_until(self.config.quiet_hours[1], now)
-                log.info("quiet hours, sleeping %.0f min", wait / 60)
-                time.sleep(wait)
-                continue
-            self.run_due()
-            now = time.time()
-            waits = {s.name: self.seconds_until_due(s, now) for s in self.active}
-            name = min(waits, key=waits.get)
-            delay = max(60.0, waits[name])
-            log.info("next: %s in %.1f min", name, delay / 60)
-            time.sleep(delay)
+            try:
+                delay = self._tick()
+            except Exception:
+                # e.g. SQLite "database is locked": one bad moment must not end a process meant to run for weeks
+                log.exception("run failed, trying again in a minute")
+                delay = 60.0
+            _sleep(delay)
+
+    def _tick(self) -> float:
+        """Run what is due; returns the seconds to sleep until the next look."""
+        now = time.time()
+        if self.config.is_quiet(_minute_of_day(now)):
+            wait = _seconds_until(self.config.quiet_hours[1], now)
+            log.info("quiet hours, sleeping %.0f min", wait / 60)
+            return wait
+        self.run_due()
+        now = time.time()
+        waits = {s.name: self.seconds_until_due(s, now) for s in self.active}
+        name = min(waits, key=waits.get)
+        delay = max(60.0, waits[name])
+        log.info("next: %s in %.1f min", name, delay / 60)
+        return delay
+
+
+def _sleep(seconds: float) -> None:
+    """Sleep until the wall clock has moved on by `seconds`. A single long time.sleep doesn't count
+    the time a laptop is suspended, so the quiet-hours sleep would run on for hours after waking up."""
+    end = time.time() + seconds
+    while (left := end - time.time()) > 0:
+        time.sleep(min(60.0, left))
+
+
+def _clock(when: float) -> str:
+    return time.strftime("%H:%M" if time.time() - when < 20 * 3600 else "%d.%m. %H:%M", time.localtime(when))
 
 
 def _minute_of_day(when: float) -> int:

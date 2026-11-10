@@ -73,6 +73,10 @@ class Notifier:
         """False: not delivered. Podium is then sent again next run."""
         return self.send(podium.deals)
 
+    def send_text(self, text: str) -> bool | None:
+        """A status line, e.g. "vinted.de has been failing since 10:54". False: not delivered."""
+        return False
+
 
 class ConsoleNotifier(Notifier):
     def send(self, deals):
@@ -81,6 +85,9 @@ class ConsoleNotifier(Notifier):
 
     def send_podium(self, podium):
         print(podium.text(), flush=True)
+
+    def send_text(self, text):
+        print(text, flush=True)
 
 
 class DiscordNotifier(Notifier):
@@ -103,6 +110,9 @@ class DiscordNotifier(Notifier):
         if podium.collected:
             content += f"\n📦 {podium.collected:,} listings collected".replace(",", ".")
         return self._post(podium.deals[:10], {"content": content[:2000]})
+
+    def send_text(self, text):
+        return self._post([], {"content": text[:2000]})
 
     def _post(self, deals: list[Deal], payload: dict) -> bool | None:
         payload["embeds"] = [self._embed(d) for d in deals]
@@ -144,6 +154,9 @@ class TelegramNotifier(Notifier):
     def send_podium(self, podium):
         return _post(self.url, {"chat_id": self.chat_id, "text": podium.text()[:4096], "disable_web_page_preview": True})
 
+    def send_text(self, text):
+        return _post(self.url, {"chat_id": self.chat_id, "text": text[:4096], "disable_web_page_preview": True})
+
 
 class NtfyNotifier(Notifier):
     def __init__(self, topic_url: str):
@@ -159,6 +172,9 @@ class NtfyNotifier(Notifier):
         if podium.dropped:
             body += "\nOut: " + "; ".join(podium.dropped)
         return self._push(podium.heading, body, podium.deals[0].url if podium.deals else "")
+
+    def send_text(self, text):
+        return self._push("Scraper status", text, "")
 
     def _push(self, title: str, body: str, click: str) -> bool:
         try:
@@ -185,6 +201,9 @@ class WebhookNotifier(Notifier):
     def send_podium(self, podium):
         return _post(self.url, {"podium": {"search": podium.search, "deals": [d.__dict__ for d in podium.deals],
                                     "dropped": podium.dropped}})
+
+    def send_text(self, text):
+        return _post(self.url, {"status": text})
 
 
 def _post(url: str, payload: dict, headers: dict | None = None) -> bool:

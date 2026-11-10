@@ -1,3 +1,5 @@
+import pytest
+
 from vinted_scraper.client import params_from_url
 from vinted_scraper.config import load_config
 
@@ -83,3 +85,15 @@ def test_example_config_loads():
 
     c = load_config(Path(__file__).parent.parent / "config.example.yaml")
     assert c.searches[0].scorer["type"] == "computer"
+
+
+@pytest.mark.parametrize("extra, log_file, alert_after, cooldown", [
+    ("", "data/scraper.log", 2, 10),
+    ("log_file: off\nalert_after_failures: 0\nclient: {cooldown_minutes: 3}\n", "", 0, 3),
+    ("log_file: /var/log/vinted.log\nalert_after_failures: 5\n", "/var/log/vinted.log", 5, 10),
+])
+def test_outage_settings(tmp_path, extra, log_file, alert_after, cooldown):
+    path = tmp_path / "config.yaml"
+    path.write_text(extra + "searches:\n  - {name: pcs, query: optiplex}\n")
+    c = load_config(path)
+    assert (c.log_file, c.alert_after_failures, c.client.cooldown_minutes) == (log_file, alert_after, cooldown)

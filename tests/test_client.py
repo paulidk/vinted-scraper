@@ -86,10 +86,39 @@ def test_page_without_items_retries_with_a_fresh_session(monkeypatch, no_sleep):
     assert len(c.search({})) == 1 and len(sessions) == 2
 
 
-def test_page_without_items_twice_gives_nothing(monkeypatch, no_sleep):
+def test_page_without_items_twice_is_a_block_not_an_empty_result(monkeypatch, no_sleep):
     refresh = Resp(200, headers={"content-type": "text/html"}, text="<html>Session refresh</html>")
-    c, _, sessions = make_client(monkeypatch, [refresh, refresh])
-    assert c.search({}) == [] and len(sessions) == 2
+    c, _, sessions = make_client(monkeypatch, [refresh, refresh, page([{"id": 1}])])
+    with pytest.raises(BlockedError, match="no item data.*Session refresh"):
+        c.search({})
+    assert len(sessions) == 2
+    assert len(c.search({})) == 1 and sessions[2] != sessions[1]  # not paused; next try with another fingerprint
+
+
+def test_page_without_items_after_the_first_keeps_the_earlier_pages(monkeypatch, no_sleep):
+    refresh = Resp(200, headers={"content-type": "text/html"}, text="<html>Session refresh</html>")
+    c, _, _ = make_client(monkeypatch, [page([{"id": 1}], total_pages=3), refresh, refresh])
+    assert [it["id"] for it in c.search({}, pages=3)] == [1]
+
+
+def test_search_without_results_is_not_a_block(monkeypatch, no_sleep):
+    c, _, sessions = make_client(monkeypatch, [page([])])
+    assert c.search({}) == [] and len(sessions) == 1
+
+
+def test_refused_site_is_left_alone_for_the_cooldown(monkeypatch, no_sleep):
+    c, log, _ = make_client(monkeypatch, [Resp(403)] * 3 + [page([{"id": 1}])])
+    now = [1000.0]
+    monkeypatch.setattr(client_mod.time, "monotonic", lambda: now[0])
+    with pytest.raises(BlockedError, match="giving up"):
+        c.search({})
+    assert len(log) == 3
+    with pytest.raises(BlockedError, match="paused for 10 more min after: giving up"):
+        c.search({"search_text": "next term"})
+    assert c.item_page(5) is None  # descriptions and podium checks don't retry for minutes either
+    assert len(log) == 3  # nothing was sent
+    now[0] += c.settings.cooldown_minutes * 60 + 1
+    assert len(c.search({})) == 1
 
 
 def test_old_session_is_renewed(monkeypatch, no_sleep):

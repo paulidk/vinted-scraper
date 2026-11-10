@@ -77,6 +77,10 @@ class Config:
     interval_minutes: float = 30
     jitter_minutes: float = 4
     quiet_hours: tuple[int, int] | None = None  # (start, end) in minutes after midnight, local time; may wrap
+    # A site (or a search) that failed this many runs in a row is reported through the notifiers,
+    # and again when it works. 0 = never.
+    alert_after_failures: int = 2
+    log_file: str = "data/scraper.log"  # what `run` and `once` log, kept across restarts; "" = terminal only (`off` in YAML)
 
     def interval(self, search: SearchConfig) -> float:
         return search.interval_minutes or self.interval_minutes
@@ -108,6 +112,11 @@ def _quiet_hours(raw) -> tuple[int, int] | None:
         raise ValueError("quiet_hours: expected [start, end], e.g. [1, 7]")
     start, end = _clock(raw[0]), _clock(raw[1])
     return (start, end) if start != end else None
+
+
+def _log_file(raw) -> str:
+    """A path, or off/false/nothing for no log file (the web UI can't save an empty text field)."""
+    return "" if not raw or str(raw).strip().lower() in ("off", "none", "false", "no") else str(raw).strip()
 
 
 def site_of(url: str) -> str:
@@ -223,4 +232,6 @@ def load_config(path: str | Path) -> Config:
         interval_minutes=raw.get("interval_minutes", 30),
         jitter_minutes=raw.get("jitter_minutes", 4),
         quiet_hours=_quiet_hours(raw.get("quiet_hours")),
+        alert_after_failures=int(raw.get("alert_after_failures", 2) or 0),
+        log_file=_log_file(raw.get("log_file", "data/scraper.log")),
     )

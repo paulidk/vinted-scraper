@@ -306,12 +306,34 @@ Vinted's sessions go stale after about a day, so the client starts a fresh one e
   single page per term.
 - On 403/429 or a challenge page it backs off exponentially, then switches to a different
   browser fingerprint (and proxy, if you configured any) with a new session. If it is still
-  blocked, it skips the rest of that run instead of piling on more requests.
+  blocked after `client.max_retries` tries (about 5 minutes), it leaves that site alone for
+  `client.cooldown_minutes` (default 10) instead of piling on more requests.
 
 At one run per half hour this traffic looks like a person browsing. Datacenter IPs (cheap VPS)
-are treated with more suspicion than home connections. If you do get blocked, add residential
-proxies under `client.proxies`. No scraper can promise it will never be blocked, and Vinted
-changes its internal API from time to time.
+are treated with more suspicion than home connections, and so are VPN exits: Vinted refuses some
+of them completely. If you do get blocked, add residential proxies under `client.proxies`, or keep
+the scraper out of the VPN (Mullvad: `mullvad-exclude python -m vinted_scraper -c config.yaml run`).
+No scraper can promise it will never be blocked, and Vinted changes its internal API from time to time.
+
+## When a site stops answering
+
+A search that runs on several sites keeps going when one of them fails: the other sites' listings are
+scored and alerted as usual. In podium mode the failed site's listings keep their places until it
+answers again, because whether they were sold can't be checked meanwhile.
+
+- **Outage message.** A site that failed `alert_after_failures` runs in a row (default 2, `0` = never)
+  is reported once through your notifiers, with the last error, and once more when it works again:
+  "⚠️ www.vinted.de has failed 2 runs in a row, since 10:54" … "✅ www.vinted.de works again".
+  The same goes for a search that crashes. A Vinted page that arrives without any item data counts
+  as a failure too (a search with no results looks different), so a block that answers with status
+  200 no longer passes as "nothing new".
+- **Log file.** `run` and `once` write what they log to `log_file` (default `data/scraper.log`, up to
+  four files of 5 MB; `log_file: off` for the terminal only). Each term's result count, every failed
+  request, how long a run took and why the program stopped are in there:
+  `grep -E "WARNING|ERROR" data/scraper.log`.
+- `run` survives a run that fails as a whole (for example a locked database) and tries again a minute
+  later. A closed laptop lid no longer stretches the wait afterwards.
+- `probe <search URL>` shows what a site answers right now.
 
 ## Setup
 

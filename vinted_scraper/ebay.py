@@ -27,7 +27,7 @@ from urllib.parse import parse_qsl, quote, urlparse
 
 from curl_cffi import requests
 
-from .client import BlockedError, ClientSettings, ItemPage
+from .client import BlockedError, Breaker, ClientSettings, ItemPage
 
 log = logging.getLogger(__name__)
 
@@ -204,6 +204,7 @@ class EbayClient:
         self._auth_error = ""  # set once the keys failed: every later call fails fast
         self._auth_logged = False
         self._last_request = 0.0
+        self._breaker = Breaker(self.settings.domain, self.settings.cooldown_minutes)
         self.last_response = None
 
     @property
@@ -245,6 +246,7 @@ class EbayClient:
 
     def _send(self, method: str, url: str, **kwargs):
         """One request with retries on network errors and 5xx."""
+        self._breaker.check()
         if self._session is None:
             self._session = requests.Session(timeout=self.settings.timeout)
         last_error = ""
@@ -264,7 +266,7 @@ class EbayClient:
                 last_error = f"HTTP {resp.status_code}"
             log.info("eBay request failed (%s), attempt %d/%d", last_error, attempt + 1, self.settings.max_retries)
             time.sleep(min(60, 2 * 2**attempt) + random.uniform(0, 1))
-        raise BlockedError(f"giving up on eBay: {last_error}")
+        raise self._breaker.trip(f"giving up on eBay: {last_error}")
 
     def get_json(self, path: str, params: dict[str, Any] | None = None) -> dict | None:
         """GET an API path; None on 404. Raises BlockedError on the call limit, AuthError on bad keys."""
@@ -281,7 +283,7 @@ class EbayClient:
             if resp.status_code == 404:
                 return None
             if resp.status_code == 429:
-                raise BlockedError("eBay API call limit reached (5000 a day by default)")
+                raise self._breaker.trip("eBay API call limit reached (5000 a day by default)")
             if resp.status_code >= 400:
                 try:
                     errors = resp.json().get("errors") or []

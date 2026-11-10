@@ -50,6 +50,13 @@ CREATE TABLE IF NOT EXISTS ignored (
     id INTEGER PRIMARY KEY,  -- a listing hidden with the Ignore button, in every search
     at REAL
 );
+CREATE TABLE IF NOT EXISTS health (
+    what TEXT PRIMARY KEY,  -- a site ("www.vinted.de") or "search <name>" that failed in its last run
+    since REAL,  -- first failure of this streak
+    failures INTEGER NOT NULL,  -- runs in a row
+    error TEXT,
+    alerted INTEGER NOT NULL DEFAULT 0  -- 1: the outage message went out, so a recovery message is due
+);
 """
 # Added after the first release; existing databases get them on open.
 COLUMNS = {"total_price": "REAL", "brand": "TEXT", "condition": "TEXT", "gone": "REAL", "extra": "TEXT",
@@ -220,6 +227,29 @@ class Store:
 
     def ignored(self) -> set[int]:
         return {row["id"] for row in self.db.execute("SELECT id FROM ignored")}
+
+    def failed(self, what: str, error: str) -> sqlite3.Row:
+        """Count one more failed run in a row; returns the streak."""
+        self.db.execute(
+            "INSERT INTO health (what, since, failures, error) VALUES (?,?,1,?) "
+            "ON CONFLICT (what) DO UPDATE SET failures=failures+1, error=excluded.error", (what, time.time(), error))
+        self.db.commit()
+        return self.db.execute("SELECT * FROM health WHERE what=?", (what,)).fetchone()
+
+    def recovered(self, what: str) -> sqlite3.Row | None:
+        """It works again: ends the streak and returns it, if there was one."""
+        row = self.db.execute("SELECT * FROM health WHERE what=?", (what,)).fetchone()
+        if row:
+            self.db.execute("DELETE FROM health WHERE what=?", (what,))
+            self.db.commit()
+        return row
+
+    def set_alerted(self, what: str) -> None:
+        self.db.execute("UPDATE health SET alerted=1 WHERE what=?", (what,))
+        self.db.commit()
+
+    def failing(self) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM health ORDER BY since").fetchall()
 
     def podium(self, search: str) -> list[Placed]:
         row = self.db.execute("SELECT ranking FROM podium WHERE search=?", (search,)).fetchone()

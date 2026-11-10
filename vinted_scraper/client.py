@@ -83,6 +83,27 @@ class BlockedError(RuntimeError):
     """Raised when Vinted/Cloudflare keeps refusing requests."""
 
 
+@dataclass
+class Breaker:
+    """Remembers that a site just refused every retry. Until the pause is over the next requests
+    (other search terms, descriptions, podium checks) fail at once: each of them backing off for
+    minutes again made a single run take up to an hour while the other sites waited."""
+
+    site: str
+    minutes: float
+    until: float = 0.0
+    error: str = ""
+
+    def check(self) -> None:
+        left = self.until - time.monotonic()
+        if left > 0:
+            raise BlockedError(f"{self.site} is paused for {left / 60:.0f} more min after: {self.error}")
+
+    def trip(self, error: str) -> BlockedError:
+        self.until, self.error = time.monotonic() + self.minutes * 60, error
+        return BlockedError(error)
+
+
 def params_from_url(url: str) -> tuple[str, dict[str, str]]:
     """Turn a Vinted search URL copied from the browser into (domain, API params)."""
     parsed = urlparse(url)
@@ -226,6 +247,8 @@ class ClientSettings:
     max_delay: float = 6.0
     max_retries: int = 5
     timeout: float = 30.0
+    # After a site refused every retry it isn't asked again for this long. Keep it below the search interval.
+    cooldown_minutes: float = 10.0
     # A long-lived Vinted session starts getting pages without items after about a day. 0 = never renew.
     session_hours: float = 6.0
     # Hosts of the searches' `shopify.collections`, filled in by load_config (not a setting)
@@ -246,6 +269,7 @@ class VintedClient:
         self._fingerprint_idx = random.randrange(len(self.settings.impersonate))
         self._proxy_idx = random.randrange(len(self.settings.proxies)) if self.settings.proxies else 0
         self._last_request = 0.0
+        self._breaker = Breaker(self.settings.domain, self.settings.cooldown_minutes)
         self.last_response = None  # kept for diagnostics (`probe`)
 
     @property
@@ -296,6 +320,7 @@ class VintedClient:
 
     def _get(self, path: str, params: Any, accept: str, referer: str | None, json_body: bool):
         """GET with retries; returns the response, or None on 404."""
+        self._breaker.check()
         last_error = ""
         for attempt in range(self.settings.max_retries):
             try:
@@ -342,7 +367,7 @@ class VintedClient:
                 self.close()
             if backoff:
                 time.sleep(min(300, 10 * 2**attempt) + random.uniform(0, 5))
-        raise BlockedError(f"giving up on {path}: {last_error}")
+        raise self._breaker.trip(f"giving up on {path}: {last_error}")
 
     def get_json(self, path: str, params: dict[str, Any] | None = None, referer: str | None = None) -> dict:
         resp = self._get(path, params, "application/json, text/plain, */*",
@@ -373,7 +398,14 @@ class VintedClient:
                 html = self.get_html("/catalog", url_params({**query, "page": page}))
                 data = parse_catalog_page(html, self.base_url)
             if data is None:
-                log.warning("catalog page has no item data; Vinted may have changed its site: %r", html[:200])
+                # Not an empty result (that still carries an empty item list): the page is a block or
+                # consent page with status 200, or Vinted changed its site. Returning [] here made such
+                # an outage look like "nothing new" for hours.
+                self._rotate()
+                start = " ".join(html[:200].split())
+                if page == 1:
+                    raise BlockedError(f"catalog page has no item data (HTTP 200, starts {start!r})")
+                log.warning("catalog page %d has no item data, keeping pages 1-%d: %r", page, page - 1, start)
                 break
             batch = data["items"]
             items.extend(batch)

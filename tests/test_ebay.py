@@ -128,6 +128,22 @@ def test_missing_keys_log_once_and_skip(caplog):
     assert client.item_page(ID_OFFSET + 1) is None  # unknown, not "sold"
 
 
+def test_call_limit_pauses_the_site(monkeypatch):
+    from vinted_scraper.client import BlockedError
+
+    client = make_client(Resp(429), Resp(200, {"itemSummaries": [summary(1)]}))
+    now = [1000.0]
+    monkeypatch.setattr(ebay.time, "monotonic", lambda: now[0])
+    with pytest.raises(BlockedError, match="call limit"):
+        client.search({"search_text": "optiplex"})
+    calls = len(client._session.calls)
+    with pytest.raises(BlockedError, match="paused"):
+        client.search({"search_text": "thinkcentre"})
+    assert len(client._session.calls) == calls
+    now[0] += client.settings.cooldown_minutes * 60 + 1
+    assert len(client.search({"search_text": "thinkcentre"})) == 1
+
+
 def test_expired_token_is_renewed():
     client = make_client(Resp(401), Resp(200, {"itemSummaries": [summary(111111111111)]}))
     assert len(client.search({"search_text": "optiplex"})) == 1

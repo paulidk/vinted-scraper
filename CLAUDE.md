@@ -16,7 +16,8 @@ scorers. A local web UI edits `config.yaml`.
 - Arch Linux, **fish** shell. Activate the venv with `source .venv/bin/activate.fish`, not
   `activate`. Arch blocks system-wide `pip install` (PEP 668), so always use the venv, or call
   `.venv/bin/python` / `.venv/bin/pip` directly.
-- Checkout: `~/Desktop/vinted-scraper/vinted-scraper`.
+- Checkout: `~/scraper/vinted-scraper`. The scraper runs as `run` in a terminal (no systemd unit installed).
+- Mullvad VPN is on. Vinted refuses some of its exits completely, see "Outages".
 - Branch `claude/vinted-mini-pc-scraper-u4ym6a` is the only branch and is used as main.
   Commit and push there.
 - `config.yaml`, `config.yaml.bak`, `.env` and `data/` are gitignored. They hold the user's
@@ -39,7 +40,8 @@ python -m vinted_scraper -c config.yaml score "M720q i5-8500T 16GB 256GB" --pric
 ```
 
 `probe` prints a diagnostics block (status, cookies, start of the response) when it finds
-nothing. Start there when scraping breaks.
+nothing. Start there when scraping breaks, and read `data/scraper.log` (`log_file`): `run` and `once`
+write everything they log there. `.venv/bin/ruff` when `ruff` isn't on the PATH.
 
 ## Layout
 
@@ -60,7 +62,7 @@ nothing. Start there when scraping breaks.
 | `vinted_scraper/scoring/rules.py` | generic regex-points scorer; `type: price` = no rules = cheapest first |
 | `vinted_scraper/runner.py` | fetch → filter → score (+ optional description fetch) → store → notify |
 | `vinted_scraper/ranking.py` | rescoring stored listings with the current config; podium diff → `Podium` message |
-| `vinted_scraper/storage.py` | SQLite: seen items, cached descriptions, notified price, sold (`gone`), last podium per search |
+| `vinted_scraper/storage.py` | SQLite: seen items, cached descriptions, notified price, sold (`gone`), last podium per search, failure streaks (`health`) |
 | `vinted_scraper/notify.py` | console, Discord, Telegram, ntfy, generic webhook |
 | `vinted_scraper/discord_bot.py` | gateway connection that receives Ignore button presses |
 | `vinted_scraper/config.py` | YAML loading, `${VAR}` / `${VAR:-default}` expansion, search URL → params |
@@ -83,10 +85,14 @@ nothing. Start there when scraping breaks.
   - loads the homepage first to collect cookies, and renews the session on 401
   - waits a random 2–6 s between requests; each search's schedule has ±4 min jitter (≤ 1/4 interval)
   - on 403/429/challenge, backs off exponentially, then rotates fingerprint (and proxy)
-  - stops the whole run on `BlockedError` instead of hammering on
+  - after `max_retries` raises `BlockedError` and trips its `Breaker`: for `cooldown_minutes` every further
+    request to that site fails at once (the runner skips the site's remaining terms anyway)
 - **Stale sessions:** after about a day a kept session gets status 200 pages without items ("Session
   refresh"; seen on the user's machine, not captured here). `session_hours` (default 6) renews it, and
-  `search` retries once with a fresh session when a page has no item data, logging the page's start.
+  `search` retries once with a fresh session when a page has no item data. Still none on page 1 raises
+  `BlockedError` (a later page: keep the earlier ones). A search without results is not that case: it
+  still has an item block with `items: []` (checked live 2026-11-10). Kleinanzeigen's empty result has no
+  `resultAds` island at all, so there an item-less page stays an empty result.
 - **Expect Vinted to change its site again.** When it does, the catalog parsing in
   `client.py` is the place to fix. The client tests build small fake catalog pages
   (`catalog_html` in `tests/test_client.py`) in the format seen at the time, so passing tests
@@ -252,7 +258,7 @@ quiet hours are 1–7. `enabled: false` pauses a search
   from the last `podium_hours` again with the current config and filters, so stale scores from
   older configs or parser bugs never rank. Rows store `total_price`, `brand` and `condition` so the
   rebuilt `Listing` matches a fresh one. Older rows lack `total_price`, so the buyer fee is estimated.
-- **Podium mode** (`notify.podium: N`, the user runs it with 3): replaces per-deal alerts. After
+- **Podium mode** (`notify.podium: N`, the user runs it with 5): replaces per-deal alerts. After
   scoring, the best N (`min_value` applies) are compared with the last podium saved in the `podium`
   table, and a `Podium` is sent via `Notifier.send_podium` only when the ids/order differ, a member
   got dearer (always: sellers on Kleinanzeigen often fix the price minutes after posting), or (with
@@ -262,9 +268,34 @@ quiet hours are 1–7. `enabled: false` pauses a search
   `"can_buy":false`; an available one has `"can_buy":true` (checked 2026-10-25). A 404 means
   deleted. `ItemPage.price` (Vinted JSON-LD `offers.price`, Kleinanzeigen `#viewad-price`) updates
   the stored price; `Store.set_price` scales `total_price` with it. Sold ones get `gone` set and
-  are skipped until they show up in results again; pages that can't be classified are kept and logged as a warning. A blocked run leaves the podium unchanged.
+  are skipped until they show up in results again; pages that can't be classified are kept and logged as a warning. Listings of a site that failed
+  in this run aren't checked and keep their places; the other sites' listings are ranked as usual.
   A notifier returning False (`send_podium`) restores the last delivered ranking, so the next run sends the alert again;
   with several notifiers the others get it twice. Per-deal alerts (`send`) aren't resent.
+
+## Outages (`Runner.fetch`, `report_health`, `client.Breaker`)
+
+What happened on 2026-11-10: Vinted returned nothing in all 28 runs from 10:54 to 19:59 while Kleinanzeigen and
+eBay delivered every time. Mullvad had reconnected to another relay at 10:47 and was switched again at 20:21; the
+next run had Vinted results. The process was never dead. The user saw nothing for nine hours because a blocked
+site made `update_podium` return None for the whole search, and nothing was logged to a file. (Found from
+`items.last_seen` per site and `journalctl | grep -i mullvad`; all five fingerprints worked on the new relay.)
+Other holes: 2026-11-07/08 the machine was suspended; 2026-10-31 was probably the stale session.
+
+Since then:
+- `fetch` catches any exception from `client.search` per site: that site's remaining queries are skipped
+  (`Runner._blocked[search]`), the other sites go on. `_down(search, url)` keeps description fetches and podium
+  checks away from it. Known cost: a site failing midway can put a listing on the podium before its description
+  was read; the next clean run reads it.
+- `health` table: `report_health` (end of `run_searches`) counts failed runs in a row per site and per
+  `search <name>` (crash). At `alert_after_failures` (default 2, 0 = off) `Notifier.send_text` sends one "⚠️ ...
+  has failed N runs in a row", repeated only if no notifier delivered it, and one "✅ ... works again" once the
+  site returns items. A site that answers with zero items is neither failed nor recovered.
+- Notifier exceptions are caught (`_deliver`). `run_forever` catches a failing `_tick` and retries after a minute.
+  `_sleep` sleeps in 60 s steps against the wall clock: one long `time.sleep` doesn't count suspend time.
+- `cli._log_to_file`: rotating `log_file` (5 MB × 4), `run` logs its start, open failure streaks and why it stopped.
+- Not done: a watchdog for a process that hangs inside a request (curl_cffi has `timeout`), or one that was
+  killed. `data/scraper.log` ending without "stopped" is the sign of that.
 
 ## Discord Ignore buttons (`discord_bot.py`)
 
