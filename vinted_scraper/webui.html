@@ -529,6 +529,7 @@ function generalTab() {
       field(client, "max_delay", "Max seconds between requests", { type: "number", placeholder: "6" }),
       field(client, "max_retries", "Retries before giving up", { type: "number", placeholder: "5" }),
       field(client, "cooldown_minutes", "Pause a site after giving up (minutes)", { type: "number", placeholder: "10", hint: "no further requests to it meanwhile; keep it below the search interval" }),
+      field(client, "mullvad_changes_per_hour", "Mullvad: change the relay when blocked (max per hour)", { type: "number", step: "1", placeholder: "0", hint: "runs \"mullvad reconnect\" when a site keeps refusing; every change interrupts all connections of this machine for a moment; 0 = off" }),
       field(client, "timeout", "Request timeout (s)", { type: "number", placeholder: "30" }),
       field(client, "session_hours", "Start a fresh session every (hours)", { type: "number", placeholder: "6", hint: "Vinted's sessions go stale; 0 = never" }),
       field(client, "impersonate", "Browser fingerprints to rotate (one per line)", { type: "lines", rows: 5, placeholder: "chrome\nchrome131\nchrome124\nedge101\nsafari17_0" }),

@@ -97,3 +97,10 @@ def test_outage_settings(tmp_path, extra, log_file, alert_after, cooldown):
     path.write_text(extra + "searches:\n  - {name: pcs, query: optiplex}\n")
     c = load_config(path)
     assert (c.log_file, c.alert_after_failures, c.client.cooldown_minutes) == (log_file, alert_after, cooldown)
+
+
+@pytest.mark.parametrize("client, per_hour", [("{}", 0), ("{mullvad_changes_per_hour: 4}", 4), ("{mullvad_changes_per_hour: }", 0)])
+def test_relay_changes_are_off_unless_set(tmp_path, client, per_hour):
+    path = tmp_path / "config.yaml"
+    path.write_text(f"client: {client}\nsearches:\n  - {{name: pcs, query: optiplex}}\n")
+    assert load_config(path).client.mullvad_changes_per_hour == per_hour

@@ -308,12 +308,40 @@ Vinted's sessions go stale after about a day, so the client starts a fresh one e
   browser fingerprint (and proxy, if you configured any) with a new session. If it is still
   blocked after `client.max_retries` tries (about 5 minutes), it leaves that site alone for
   `client.cooldown_minutes` (default 10) instead of piling on more requests.
+- With `client.mullvad_changes_per_hour` set, a second refusal in a row makes Mullvad switch to another
+  relay (see below).
 
 At one run per half hour this traffic looks like a person browsing. Datacenter IPs (cheap VPS)
 are treated with more suspicion than home connections, and so are VPN exits: Vinted refuses some
-of them completely. If you do get blocked, add residential proxies under `client.proxies`, or keep
-the scraper out of the VPN (Mullvad: `mullvad-exclude python -m vinted_scraper -c config.yaml run`).
+of them completely. If you do get blocked, add residential proxies under `client.proxies`.
 No scraper can promise it will never be blocked, and Vinted changes its internal API from time to time.
+
+### Behind Mullvad VPN
+
+Vinted answers some Mullvad relays with 403 for every request, for as long as you stay on them, while
+the next relay works at once. Two ways out:
+
+```yaml
+client:
+  mullvad_changes_per_hour: 4   # 0 = off (default)
+```
+
+- **Change the relay automatically.** With the setting above the scraper runs `mullvad reconnect --wait`
+  when a site refuses it twice in a row (403, 429 or a challenge page; the first refusal only gets
+  another browser fingerprint), or when Vinted's first catalog page still has no items after a fresh
+  session. Mullvad then picks another relay within your location setting, and the request is repeated
+  there without the usual wait. The log says `Mullvad relay changed from de-fra-wg-406 to de-ber-wg-004
+  (www.vinted.de: homepage blocked (HTTP 403))`.
+  - Every change cuts all connections of the machine for a moment (downloads, calls, games), which is why
+    there is an hourly limit. A block that outlasts it is handled like any other: the site is left alone
+    and reported, see the next section.
+  - Nothing happens while Mullvad is disconnected (the scraper never switches a VPN on), when a single
+    relay is selected in the app (there is nothing to change to: pick a country or city), with
+    `client.proxies` set, for server errors (500, plain 503) and for eBay, whose API doesn't care
+    about the address.
+  - Needs the `mullvad` command of the Mullvad app. In Docker it isn't there: use the other way.
+- **Keep the scraper out of the VPN:** `mullvad-exclude python -m vinted_scraper -c config.yaml run`.
+  Then the sites see your home address, and the setting above has no effect on them.
 
 ## When a site stops answering
 

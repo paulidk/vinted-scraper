@@ -217,6 +217,7 @@ def load_config(path: str | Path) -> Config:
     raw = _expand_env(yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {})
     client_raw = raw.get("client") or {}
     client = ClientSettings(**client_raw)
+    client.mullvad_changes_per_hour = int(client.mullvad_changes_per_hour or 0)
     searches = [_search(s, client.domain) for s in raw.get("searches") or []]
     if not searches:
         raise ValueError(f"{path}: no searches configured")

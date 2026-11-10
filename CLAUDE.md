@@ -17,7 +17,8 @@ scorers. A local web UI edits `config.yaml`.
   `activate`. Arch blocks system-wide `pip install` (PEP 668), so always use the venv, or call
   `.venv/bin/python` / `.venv/bin/pip` directly.
 - Checkout: `~/scraper/vinted-scraper`. The scraper runs as `run` in a terminal (no systemd unit installed).
-- Mullvad VPN is on. Vinted refuses some of its exits completely, see "Outages".
+- Mullvad VPN is on (app 2026.5, location `country de`, no split tunnelling). Vinted refuses some of its
+  exits completely; `client.mullvad_changes_per_hour: 4` in the user's config changes the relay then, see "Outages".
 - Branch `claude/vinted-mini-pc-scraper-u4ym6a` is the only branch and is used as main.
   Commit and push there.
 - `config.yaml`, `config.yaml.bak`, `.env` and `data/` are gitignored. They hold the user's
@@ -51,6 +52,7 @@ write everything they log there. `.venv/bin/ruff` when `ruff` isn't on the PATH.
 | `vinted_scraper/kleinanzeigen.py` | Kleinanzeigen client: search paths, Astro island parsing, listing page (description, reserved/deleted) |
 | `vinted_scraper/mydealz.py`, `shopify.py` | Mydealz group RSS feeds; Shopify shops' `products.json` (refurbishers like it-versand.com) |
 | `vinted_scraper/ebay.py` | eBay client on the official Browse API (OAuth app token), search filters, `getItem` for description/ended/price |
+| `vinted_scraper/vpn.py` | `mullvad reconnect` when a site refuses the current relay (`mullvad_changes_per_hour`) |
 | `vinted_scraper/models.py` | `Listing` built from a normalized item dict |
 | `vinted_scraper/scoring/cpu_db.py` | ~380 CPUs (mini PC, desktop, Xeon, EPYC) → approx. PassMark + TDP, estimation for unknown models |
 | `vinted_scraper/scoring/gpu_db.py` | ~120 graphics cards → approx. G3D Mark, idle watts |
@@ -84,7 +86,8 @@ write everything they log there. `.venv/bin/ruff` when `ruff` isn't on the PATH.
   is never overridden, because it must match the fingerprint. The client:
   - loads the homepage first to collect cookies, and renews the session on 401
   - waits a random 2–6 s between requests; each search's schedule has ±4 min jitter (≤ 1/4 interval)
-  - on 403/429/challenge, backs off exponentially, then rotates fingerprint (and proxy)
+  - on 403/429/challenge, backs off exponentially, then rotates fingerprint (and proxy); from the second
+    refusal in a row it changes the Mullvad relay instead of waiting, if that is turned on (`vpn.py`)
   - after `max_retries` raises `BlockedError` and trips its `Breaker`: for `cooldown_minutes` every further
     request to that site fails at once (the runner skips the site's remaining terms anyway)
 - **Stale sessions:** after about a day a kept session gets status 200 pages without items ("Session
@@ -294,6 +297,21 @@ Since then:
 - Notifier exceptions are caught (`_deliver`). `run_forever` catches a failing `_tick` and retries after a minute.
   `_sleep` sleeps in 60 s steps against the wall clock: one long `time.sleep` doesn't count suspend time.
 - `cli._log_to_file`: rotating `log_file` (5 MB × 4), `run` logs its start, open failure streaks and why it stopped.
+- **Relay changes** (`vpn.py`, `client.mullvad_changes_per_hour`, default 0 = off, 4 in the user's config):
+  `VintedClient._get` marks 403/429/challenge and a blocked homepage as `_Retryable(refused=True)` (`_is_refused`;
+  a plain 503, 5xx and network errors are not). The first refusal rotates the fingerprint and backs off as before;
+  refusals on attempts 2 to `max_retries - 1` call `vpn.change_relay`, and when that worked the next attempt
+  follows without backoff. `search` also tries one change when page 1 has no item data after the fresh-session
+  retry. `change_relay` runs `mullvad status` (must start with "Connected": a VPN that is off stays off), then
+  `mullvad reconnect --wait` (twice if the random pick is the same relay; still the same = a pinned relay,
+  logged, False), and keeps the timestamps of the last hour for the limit. That limit is per process, so a
+  `once --if-due` timer counts from zero each run. `vpn.generation` goes up with every change; every client
+  (eBay too) compares it before a request and drops a session opened under an older one, because the change
+  kills all connections and cookies belong to the old address. Never with `proxies`, never from the eBay
+  client. Kleinanzeigen, Mydealz and Shopify inherit `_get`, so their refusals change the relay too.
+  Checked live 2026-11-10: the change takes 0.4 s; the first relay it drew (de-fra-wg-406) was itself refused by
+  Vinted (403 challenge on the homepage, every fingerprint), and a search with the setting on moved on to
+  de-ber-wg-004 and returned 93 items after 18 s. `tests/test_vpn.py` fakes the `mullvad` command.
 - Not done: a watchdog for a process that hangs inside a request (curl_cffi has `timeout`), or one that was
   killed. `data/scraper.log` ending without "stopped" is the sign of that.
 

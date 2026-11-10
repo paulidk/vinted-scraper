@@ -17,7 +17,9 @@ browser we:
 * pace requests with random delays;
 * on a 401 refresh the session, and on 403/429/challenge back off
   exponentially, then switch to a different browser fingerprint (and proxy,
-  if configured) with a fresh session.
+  if configured) with a fresh session;
+* when the block outlasts that and `mullvad_changes_per_hour` is set, ask
+  Mullvad for another relay (`vpn.py`): some VPN exits are refused outright.
 
 Nothing can guarantee you will never be blocked, but at one search every
 half hour this stays far below anything Cloudflare reacts to.
@@ -35,6 +37,8 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, urlparse
 
 from curl_cffi import requests
+
+from . import vpn
 
 log = logging.getLogger(__name__)
 
@@ -249,6 +253,9 @@ class ClientSettings:
     timeout: float = 30.0
     # After a site refused every retry it isn't asked again for this long. Keep it below the search interval.
     cooldown_minutes: float = 10.0
+    # >0: when a site keeps refusing (403/429/challenge, or a Vinted catalog page without items), have the
+    # Mullvad app switch to another relay, at most this often. Not used with `proxies`.
+    mullvad_changes_per_hour: int = 0
     # A long-lived Vinted session starts getting pages without items after about a day. 0 = never renew.
     session_hours: float = 6.0
     # Hosts of the searches' `shopify.collections`, filled in by load_config (not a setting)
@@ -266,6 +273,7 @@ class VintedClient:
         self.settings = settings or ClientSettings()
         self._session: requests.Session | None = None
         self._session_started = 0.0
+        self._relay_generation = vpn.generation
         self._fingerprint_idx = random.randrange(len(self.settings.impersonate))
         self._proxy_idx = random.randrange(len(self.settings.proxies)) if self.settings.proxies else 0
         self._last_request = 0.0
@@ -308,7 +316,7 @@ class VintedClient:
         resp = session.get(self.base_url + "/", headers={"Accept": _HTML_ACCEPT})
         if _is_blocked(resp):
             session.close()
-            raise _Retryable(f"homepage blocked (HTTP {resp.status_code})")
+            raise _Retryable(f"homepage blocked (HTTP {resp.status_code})", refused=_is_refused(resp))
         if self.WARMUP_COOKIE and self.WARMUP_COOKIE not in session.cookies:
             log.warning("no %s cookie after warm-up; API calls may return 401", self.WARMUP_COOKIE)
         return session
@@ -321,16 +329,19 @@ class VintedClient:
     def _get(self, path: str, params: Any, accept: str, referer: str | None, json_body: bool):
         """GET with retries; returns the response, or None on 404."""
         self._breaker.check()
-        last_error = ""
+        last_error, refusals = "", 0
         for attempt in range(self.settings.max_retries):
             try:
                 hours = self.settings.session_hours
                 if hours and self._session is not None and time.monotonic() - self._session_started > hours * 3600:
                     log.info("session is %g h old, starting a fresh one", hours)
                     self.close()
+                if self._session is not None and self._relay_generation != vpn.generation:
+                    self.close()  # opened through a relay that another client has left since
                 if self._session is None:
                     self._session = self._new_session()
                     self._session_started = time.monotonic()
+                    self._relay_generation = vpn.generation
                 self._pace()
                 headers = {"Accept": accept}
                 if referer:
@@ -346,7 +357,7 @@ class VintedClient:
                     log.warning("GET %s -> 404 not found", path)
                     return None
                 if _is_blocked(resp) or resp.status_code >= 500:
-                    raise _Retryable(f"HTTP {resp.status_code}")
+                    raise _Retryable(f"HTTP {resp.status_code}", refused=_is_refused(resp))
                 resp.raise_for_status()
                 if json_body:
                     try:
@@ -356,18 +367,29 @@ class VintedClient:
                 return resp
             except _Retryable as exc:
                 last_error = str(exc)
-                rotate, backoff = exc.rotate, exc.backoff
+                rotate, backoff, refused = exc.rotate, exc.backoff, exc.refused
             except requests.RequestsError as exc:
                 last_error = f"network error: {exc}"
-                rotate, backoff = True, True
+                rotate, backoff, refused = True, True, False
             log.info("request to %s failed (%s), attempt %d/%d", path, last_error, attempt + 1, self.settings.max_retries)
             if rotate:
                 self._rotate()
             else:
                 self.close()
+            # The first refusal only gets another fingerprint; a second one in a row is about the address.
+            refusals = refusals + 1 if refused else 0
+            if refusals > 1 and attempt < self.settings.max_retries - 1 and self._change_relay(last_error):
+                continue  # nothing to wait out on a new address
             if backoff:
                 time.sleep(min(300, 10 * 2**attempt) + random.uniform(0, 5))
         raise self._breaker.trip(f"giving up on {path}: {last_error}")
+
+    def _change_relay(self, error: str) -> bool:
+        per_hour = self.settings.mullvad_changes_per_hour
+        if per_hour <= 0 or self.settings.proxies:  # through a proxy the site never sees the relay
+            return False
+        self.close()
+        return vpn.change_relay(f"{self.settings.domain}: {error}", per_hour)
 
     def get_json(self, path: str, params: dict[str, Any] | None = None, referer: str | None = None) -> dict:
         resp = self._get(path, params, "application/json, text/plain, */*",
@@ -395,6 +417,9 @@ class VintedClient:
                 # Status 200 without items, e.g. Vinted's "Session refresh" page: new cookies fix that.
                 log.info("catalog page has no item data, retrying with a fresh session: %r", html[:200])
                 self.close()
+                html = self.get_html("/catalog", url_params({**query, "page": page}))
+                data = parse_catalog_page(html, self.base_url)
+            if data is None and page == 1 and self._change_relay("catalog page has no item data"):
                 html = self.get_html("/catalog", url_params({**query, "page": page}))
                 data = parse_catalog_page(html, self.base_url)
             if data is None:
@@ -433,14 +458,20 @@ class VintedClient:
 
 
 class _Retryable(Exception):
-    def __init__(self, msg: str, rotate: bool = True, backoff: bool = True):
+    def __init__(self, msg: str, rotate: bool = True, backoff: bool = True, refused: bool = False):
         super().__init__(msg)
         self.rotate = rotate
         self.backoff = backoff
+        self.refused = refused  # the site turned this client away (not a server error): the address may be why
 
 
 def _is_blocked(resp) -> bool:
-    if resp.status_code in (403, 429, 503):
+    return resp.status_code == 503 or _is_refused(resp)
+
+
+def _is_refused(resp) -> bool:
+    """Turned away because of who is asking (address, fingerprint); a plain 503 is a site that is down."""
+    if resp.status_code in (403, 429):
         return True
     if resp.headers.get("cf-mitigated") == "challenge":
         return True

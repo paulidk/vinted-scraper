@@ -8,7 +8,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import ebay
+from . import ebay, vpn
 from .client import BlockedError, ClientSettings, VintedClient, params_from_url
 from .config import load_config
 from .kleinanzeigen import KleinanzeigenClient, is_kleinanzeigen
@@ -115,6 +115,13 @@ def main(argv: list[str] | None = None) -> int:
         log.info("started: %s", ", ".join(f"{s.name} every {config.interval(s):g} min" for s in runner.active))
         for streak in runner.store.failing():
             log.warning("%s failed its last %d runs: %s", streak["what"], streak["failures"], streak["error"])
+        if config.client.mullvad_changes_per_hour > 0:
+            relay = vpn.relay()
+            if relay is None:
+                log.warning("mullvad_changes_per_hour is set, but Mullvad isn't connected: no relay changes until it is")
+            else:
+                log.info("Mullvad relay %s, changed when a site refuses it (at most %d times an hour)",
+                         relay or "?", config.client.mullvad_changes_per_hour)
         try:
             runner.run_forever()
         except KeyboardInterrupt:

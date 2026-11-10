@@ -27,6 +27,7 @@ from urllib.parse import parse_qsl, quote, urlparse
 
 from curl_cffi import requests
 
+from . import vpn
 from .client import BlockedError, Breaker, ClientSettings, ItemPage
 
 log = logging.getLogger(__name__)
@@ -199,6 +200,7 @@ class EbayClient:
         self.country = country_of(self.settings.domain)
         self.marketplace = MARKETPLACES.get(self.country, "EBAY_DE")
         self._session: requests.Session | None = None
+        self._relay_generation = vpn.generation
         self._token = ""
         self._token_expires = 0.0
         self._auth_error = ""  # set once the keys failed: every later call fails fast
@@ -247,8 +249,11 @@ class EbayClient:
     def _send(self, method: str, url: str, **kwargs):
         """One request with retries on network errors and 5xx."""
         self._breaker.check()
+        if self._relay_generation != vpn.generation:
+            self.close()  # its connections ended with the Mullvad relay another client left
         if self._session is None:
             self._session = requests.Session(timeout=self.settings.timeout)
+            self._relay_generation = vpn.generation
         last_error = ""
         for attempt in range(max(1, self.settings.max_retries)):
             wait = 0.5 - (time.monotonic() - self._last_request)  # the API needs no human pacing
