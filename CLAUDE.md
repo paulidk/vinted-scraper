@@ -223,9 +223,15 @@ ignored ("6 GB/s", "8GB RAM"); several sizes without a total relation = `mixed`,
 (`nas.py`): Synology only with its name or a suffix ("DS437" is a Shuttle PC); "getestet mit 2x 8TB"
 means no drives included. Cases: `tests/test_drives.py`, `tests/test_nas.py`.
 
-RAM listings (`memory.py`) are parsed from the title only for the size (descriptions mention upgrade
+RAM listings (`memory.py`) are parsed from the title for the size (descriptions mention upgrade
 limits and other machines); generation and module type fall back to the description, and a
-`"... unknown"` reject makes the runner fetch it. Ambiguous sizes take the smaller reading: only a
+`"... unknown"` reject makes the runner fetch it. Only when the title has no size at all and is about RAM
+(`RAMISH`), the description's size counts, and only a kit, a total or one single size after `_UPGRADE_LIMIT`.
+`PARTS` decodes makers' part numbers (Corsair, G.Skill, Kingston, Crucial, Ballistix, Samsung, SK hynix,
+Micron); a part's module type beats words, its size fills a missing one and its stick count a title
+without kit info ("32GB ... F4-3200C16Q-32GTZ" = 4x8). `registered` (RDIMM/LRDIMM, `[1248]Rx4`, JEDEC
+"-R", "server" without UDIMM) is its own reject; `ecc` covers it plus ECC UDIMMs, which the user's
+dimm-ram search keeps (2026-12-06). Ambiguous sizes take the smaller reading: only a
 leading "2x Samsung 8GB" multiplies, "Lot de 2 / 2 barrettes / Paar" + one size = that size in total,
 two sizes without a kit = the smaller, "200€ für 4 Stück" = the listing is one stick. Cases:
 `tests/test_memory.py`.

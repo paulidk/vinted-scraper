@@ -65,8 +65,13 @@ are the usual bait behind a too-good price like an RTX 4080 PC for 400 €.
 generation (also from "PC4-2666" or a bare speed like "3200"), SO-DIMM vs. desktop DIMM and the
 speed, and skips what doesn't fit: the wrong generation or module type, fewer than `min_gb`, sticks
 smaller than `min_stick_gb` (16 keeps a single 16 GB stick and 2×16 kits but not 2×8), more sticks
-than `max_sticks`, server ECC/registered sticks, and whole laptops that just list their RAM.
-A title that doesn't say DDR4 or SO-DIMM gets its description fetched (within `fetch_details`).
+than `max_sticks`, registered server sticks (`registered`) or any ECC stick (`ecc`; drop it to keep
+ECC UDIMMs, which run in most desktop boards), and whole laptops that just list their RAM.
+Part numbers count too: Corsair `CMK32GX4M2B3200C16`, G.Skill `F4-3200C16D-32GVK`, Kingston
+`KF432C16BBK2/32` / `KVR26N19S8/16` / `KSM26ED8/16ME`, Crucial `CT2K16G4DFD832A`, Ballistix, Samsung
+`M378`/`M471`/`M393`, SK hynix `HMA..GU/GS/GR` and Micron `MTA..AZ/HZ/PDZ` give the size, sticks,
+generation, module type or "registered" when the title doesn't. A title that doesn't say DDR4,
+SO-DIMM or the size gets its description fetched (within `fetch_details`).
 See the `sodimm-ram` example in `config.example.yaml`; `module: dimm` (and `max_sticks: 4`) does
 the same for desktop sticks. When a title is ambiguous ("Lot de 2 barrettes 16 Go" = 2×8 or 2×16?,
 "16gb ... ram 8gb") the smaller reading counts, so a misread listing never tops the alert.

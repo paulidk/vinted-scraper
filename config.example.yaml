@@ -210,7 +210,9 @@ searches:
   #     # max_gb: 64
   #     # min_mhz: 2666      # faster sticks run at the CPU's speed, slower ones slow it down
   #     # gb_cap: 64         # GB counted up to this much
-  #     reject: [defect, offsite, ecc, machine]   # machine = a whole laptop/PC that lists its RAM
+  #     reject: [defect, offsite, registered, ecc, machine]   # machine = a whole laptop/PC that lists its RAM
+  #     # registered = server RDIMM/LRDIMM; ecc = every ECC stick. Drop ecc to keep unbuffered ECC UDIMMs,
+  #     # which run (without ECC) in most desktop boards
   #     shipping_estimate: 5
 
   # ------------------------------------------- hard drives: TB per 100 €

@@ -188,7 +188,7 @@ async function api(path, body) {
 // --------------------------------------------------------------- scorers
 const SCORER_DEFAULTS = {
   computer: () => ({ type: "computer", min_cpu_mark: 4500, min_ram_gb: 4, reject: ["defect", "lot", "cpu_only", "offsite", "pickup"], shipping_estimate: 6, kwh_price: 0.32, years: 2 }),
-  ram: () => ({ type: "ram", ddr: 4, module: "sodimm", min_gb: 16, max_sticks: 2, reject: ["defect", "offsite", "ecc", "machine", "pickup"], shipping_estimate: 5 }),
+  ram: () => ({ type: "ram", ddr: 4, module: "sodimm", min_gb: 16, max_sticks: 2, reject: ["defect", "offsite", "registered", "ecc", "machine", "pickup"], shipping_estimate: 5 }),
   drive: () => ({ type: "drive", kind: "hdd", form: "3.5", min_tb: 4, reject: ["defect", "offsite", "sas", "device", "pickup"], kwh_price: 0.32, years: 2, shipping_estimate: 6 }),
   nas: () => ({ type: "nas", min_bays: 2, min_year: 2015, require_model: true, reject: ["defect", "offsite", "accessory", "pickup"], shipping_estimate: 10 }),
   rules: () => ({ type: "rules", base: 10, rules: [] }),
@@ -270,7 +270,7 @@ function computerScorer(sc) {
 }
 
 function ramScorer(sc) {
-  const reject = new Set(sc.reject ?? ["defect", "offsite", "ecc", "machine", "pickup"]);
+  const reject = new Set(sc.reject ?? ["defect", "offsite", "registered", "ecc", "machine", "pickup"]);
   const rejectBox = (flag, label) => h("label", { class: "check" }, h("input", { type: "checkbox", checked: reject.has(flag),
     onchange: (e) => { e.target.checked ? reject.add(flag) : reject.delete(flag); sc.reject = [...reject]; touch(); } }), label);
   return [
@@ -286,7 +286,7 @@ function ramScorer(sc) {
       field(sc, "gb_cap", "GB counted up to", { type: "number", placeholder: "64" }),
       field(sc, "shipping_estimate", "Shipping estimate", { type: "number", placeholder: "0" })),
     h("div", { class: "row", style: "margin-top:10px" }, h("span", { class: "muted" }, "Skip listings that are:"),
-      rejectBox("defect", "broken"), rejectBox("offsite", "PayPal F&F only, or paying outside Vinted"), rejectBox("pickup", "pickup only, even if shipping is ticked"), rejectBox("ecc", "server ECC / registered"),
+      rejectBox("defect", "broken"), rejectBox("offsite", "PayPal F&F only, or paying outside Vinted"), rejectBox("pickup", "pickup only, even if shipping is ticked"), rejectBox("registered", "registered / server (RDIMM, LRDIMM)"), rejectBox("ecc", "any ECC, also unbuffered ECC UDIMMs that run in most desktops"),
       rejectBox("machine", "a whole laptop or PC"), check(sc, "require_known", "missing the generation or module type", true)),
     h("p", { class: "muted" }, "Points are the GB of the stick or kit, so the value is GB per 100 €."),
   ];
