@@ -28,7 +28,7 @@ class Recorder(Notifier):
 
 def podium_runner(tmp_path, items, **notify):
     runner, fake = make_runner(tmp_path, items)
-    runner.config.searches[0].notify = NotifyRules(min_value=1, podium=3, **notify)
+    runner.config.searches[0].notify = NotifyRules(**{"min_value": 1, "podium": 3, **notify})
     rec = Recorder()
     runner.notifiers = [rec]
     return runner, fake, rec
@@ -49,6 +49,14 @@ def test_first_run_sends_the_whole_podium_once(tmp_path, catalog_items):
     assert podium.collected == len(catalog_items)  # rejected ones count too
     runner.run_once()
     assert len(rec.podiums) == 1  # unchanged: no second alert
+
+
+def test_podium_fills_its_places_whatever_min_value_says(tmp_path, catalog_items):
+    # min_value is for per-deal alerts: two ignored listings left the user's podium with one place
+    # because only one other listing scored above it, while the next ones were close behind.
+    runner, _, rec = podium_runner(tmp_path, catalog_items, min_value=10_000)
+    runner.run_once()
+    assert ids(rec.podiums[0]) == [101, 102, 105]
 
 
 def test_better_listing_entering_reorders_the_podium(tmp_path, catalog_items):

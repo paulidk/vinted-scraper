@@ -257,7 +257,8 @@ price is always sent, so an alert never keeps showing a price the seller has cha
   deleted, and it also picks up a changed price. That's at most 2 × `podium` extra page loads
   per run.
 - When Vinted blocks a run, the podium is left as it is until the next clean run.
-- `min_value` still applies; `top` (alerts per run) doesn't.
+- Neither `min_value` nor `top` (alerts per run) applies: the podium always shows the best N
+  listings, even weak ones, so ignoring one always brings up the next.
 
 ```bash
 python -m vinted_scraper -c config.yaml podium      # current top 3 of every search

@@ -32,7 +32,7 @@ def _expand_env(value):
 
 @dataclass
 class NotifyRules:
-    min_value: float = 0.0  # only notify items scoring at least this
+    min_value: float = 0.0  # per-deal alerts only for items scoring at least this; the podium ignores it
     top: int = 5  # at most this many notifications per search per run
     price_drop: bool = True  # notify again when a known item gets cheaper
     # >0: keep a ranking of the best N listings and alert only when it changes (replaces per-deal alerts)

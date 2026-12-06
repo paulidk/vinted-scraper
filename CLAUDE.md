@@ -268,7 +268,7 @@ quiet hours are 1–7. `enabled: false` pauses a search
   older configs or parser bugs never rank. Rows store `total_price`, `brand` and `condition` so the
   rebuilt `Listing` matches a fresh one. Older rows lack `total_price`, so the buyer fee is estimated.
 - **Podium mode** (`notify.podium: N`, the user runs it with 5): replaces per-deal alerts. After
-  scoring, the best N (`min_value` applies) are compared with the last podium saved in the `podium`
+  scoring, the best N (`min_value` doesn't apply, by the user's decision 2026-11-29: the podium always fills) are compared with the last podium saved in the `podium`
   table, and a `Podium` is sent via `Notifier.send_podium` only when the ids/order differ, a member
   got dearer (always: sellers on Kleinanzeigen often fix the price minutes after posting), or (with
   `price_drop`) a member got cheaper. Members missing from this run's results (or known only from a

@@ -203,7 +203,7 @@ class Runner:
         # listings simply drop off the first page). Their item page tells us.
         checks, checked = rules.podium * 2, set()
         while True:
-            rows = self.store.top(search.name, rules.podium, rules.podium_hours, rules.min_value)
+            rows = self.store.top(search.name, rules.podium, rules.podium_hours)
             # Missing from this run's results (sold?) or known without its full description (Vinted results
             # have none, Kleinanzeigen only a snippet), which may say "nur PayPal F&F": look at the listing.
             unverified = [r["id"] for r in rows if (r["id"] not in seen or r["partial"] or not r["description"])

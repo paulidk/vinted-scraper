@@ -36,14 +36,14 @@ def rescore(store: Store, search: SearchConfig, max_age_hours: float | None = No
 
 
 def ranked(store: Store, search: SearchConfig, max_age_hours: float | None = None,
-           limit: int | None = None, min_value: float | None = None) -> list[dict]:
+           limit: int | None = None) -> list[dict]:
     """The best stored listings scored with the current config, without writing anything:
     a scrape in progress holds the database's write lock for minutes."""
     scorer = build_scorer(search.scorer)
     out = []
     for row in store.rows(search.name, max_age_hours):
         score = score_stored(listing_from_row(row), search, scorer)
-        if score.reject or (min_value is not None and score.value < min_value):
+        if score.reject:
             continue
         out.append({**dict(row), "cost": score.cost, "points": score.points, "value": score.value,
                     "summary": score.summary, "reject": None})

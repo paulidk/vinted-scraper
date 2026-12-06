@@ -125,7 +125,7 @@ class App:
         out = []
         for search in config.searches:
             rules = search.notify
-            rows = ranked(store, search, rules.podium_hours, rules.podium or 3, rules.min_value)
+            rows = ranked(store, search, rules.podium_hours, rules.podium or 3)
             out.append({"search": search.name, "alerts": rules.podium > 0, "items": [_row(r) for r in rows]})
         return out
 

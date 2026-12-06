@@ -466,7 +466,7 @@ function searchCard(s, i, open) {
       field(s, "exclude", "Skip if matches (regex)", { placeholder: "\\b(monitor|keyboard)\\b" })),
     h("h3", {}, "Notifications"),
     h("div", { class: "grid" },
-      field(notify, "min_value", "Min value to notify", { type: "number", placeholder: "0", hint: "points per 100 – check the Deals tab to calibrate" }),
+      field(notify, "min_value", "Min value to notify", { type: "number", placeholder: "0", hint: "points per 100 – check the Deals tab to calibrate; the podium always shows its best N" }),
       field(notify, "top", "Max alerts per run", { type: "number", placeholder: "5", hint: "ignored with top-N alerts" }),
       field(notify, "podium", "Top-N alerts", { type: "number", placeholder: "0", hint: "e.g. 3: alert only when the best 3 change; 0 = alert per deal" }),
       field(notify, "podium_hours", "Keep ranked for (hours)", { type: "number", placeholder: "72", hint: "after an item last showed up in results" }),

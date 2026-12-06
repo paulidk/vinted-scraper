@@ -83,8 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "podium":
         for search in searches:
             n = args.n or search.notify.podium or 3
-            rows = ranked(store, search, search.notify.podium_hours, n, search.notify.min_value)
-            print(f"🏆 {search.name}" + ("" if rows else "  (nothing above min_value yet)"))
+            rows = ranked(store, search, search.notify.podium_hours, n)
+            print(f"🏆 {search.name}" + ("" if rows else "  (nothing ranked yet)"))
             for i, row in enumerate(rows):
                 medal = MEDALS[i] if i < len(MEDALS) else f"#{i + 1}"
                 print(f"  {medal} {row['value']:6.1f}  {row['price']:>7g} {row['currency']}  {row['title']}")

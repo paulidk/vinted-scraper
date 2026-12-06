@@ -265,8 +265,7 @@ class Store:
     def commit(self) -> None:
         self.db.commit()
 
-    def top(self, search: str | None = None, limit: int = 20, max_age_hours: float | None = 72,
-            min_value: float | None = None) -> list[sqlite3.Row]:
+    def top(self, search: str | None = None, limit: int = 20, max_age_hours: float | None = 72) -> list[sqlite3.Row]:
         sql = f"SELECT * FROM items WHERE reject IS NULL AND gone IS NULL AND {LISTED}"
         args: list = []
         if search:
@@ -275,9 +274,6 @@ class Store:
         if max_age_hours:
             sql += " AND last_seen>=?"
             args.append(time.time() - max_age_hours * 3600)
-        if min_value is not None:
-            sql += " AND value>=?"
-            args.append(min_value)
         sql += " ORDER BY value DESC, price ASC LIMIT ?"
         args.append(limit)
         return self.db.execute(sql, args).fetchall()

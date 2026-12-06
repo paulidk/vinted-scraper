@@ -77,7 +77,7 @@ searches:
     exclude: "\\b(monitor|bildschirm|écran|tastatur|keyboard|clavier|netzteil only|nur netzteil|vesa|halterung|stand)\\b"
     fetch_details: 10       # fetch up to N descriptions per run when the title lacks CPU/RAM
     notify:
-      min_value: 8          # points per 100 EUR; use `vinted-scraper top` to calibrate
+      min_value: 8          # points per 100 EUR; use `vinted-scraper top` to calibrate (not used by the podium)
       top: 5                # max notifications per run
       price_drop: true
       # Top-3 mode: instead of one alert per deal, keep a ranking of the best 3 listings and
