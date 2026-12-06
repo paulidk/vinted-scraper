@@ -301,7 +301,8 @@ def parse_memory(title: str, description: str = "") -> Memory:
     mem.module = (part and part.module) or _module(t) or _module(d)
     mem.registered = bool(REGISTERED.search(t) or (part and part.registered)
                           or (SERVER.search(t) and not UNBUFFERED.search(t)))
-    mem.ecc = bool(ECC.search(t) or mem.registered or (part and part.ecc))
+    # "Samsung HPE ... UDIMM", "ECC UDIMM Server RAM": not registered, but no desktop stick either
+    mem.ecc = bool(ECC.search(t) or mem.registered or (part and part.ecc) or SERVER.search(t))
     mem.machine = bool(MACHINE.search(t))
     mem.defect = bool(DEFECT.search(f"{t}\n{d}"))
     mem.offsite = bool(OFFSITE.search(f"{t}\n{d}"))

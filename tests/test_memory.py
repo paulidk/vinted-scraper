@@ -135,6 +135,7 @@ def test_part_numbers(title, gb, sticks, ddr, module, mhz):
     ("32GB (2x 16GB) Kingston KSM24ED8/16ME DDR4-2400 PC4-2400T ECC Unbuffered UDIMM", False, True),
     ("2x 16GB (32GB) Lenovo Micron DDR4 ECC UDIMM Server RAM PC4-2666V Homelab", False, True),
     ("ADATA 64GB DDR4 RAM 3200 MHz (Desktop RAM, kein Server RAM)", False, False),
+    ("Samsung HPE Arbeitsspeicher UDIMM DDR4 2x 16GB (16GB) 2666MHz PC", False, True),
     ("ram 16 gb ddr4-2666 so-dimm non-ecc per nas synology", False, False),
 ])
 def test_registered_vs_ecc_udimm(title, registered, ecc):
